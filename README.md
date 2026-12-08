@@ -29,15 +29,15 @@ Outputs are saved per input folder as `input.png`, `multiview.png`, `output.png`
 ## 4. Results and Analysis
 
 ### Frontal Reconstruction
-![Frontal Turnaround Views](results/frontal_turntable_views.png)
-![Frontal Multi-view Grid](results/frontal_multiview_render.png)
+![Frontal Turnaround Views](frontal_turntable_views.png)
+![Frontal Multi-view Grid](frontal_multiview_render.png)
 
 * **Preserved features:** From the frontal input, the model preserved overall facial proportions, eye and eyebrow spacing, nose width, mustache, beard texture, and hair volume across the front and three-quarter views.
 * **Observed defects and causes:** Because `frontal.jpg` was captured slightly from below eye level, the predicted jawline and beard tilt slightly upward in the side profile. Fine edges around the beard and neck appear slightly soft due to the 512x512 input size and background removal (`rembg`).
 * **Predicted (unobserved) regions:** The back of the head, the ears, the side silhouette of the nose and chin, and the depth of the beard were not visible in `frontal.jpg` and were completely predicted by the diffusion model.
 
 ### Profile Input Failure and Investigation
-![Profile Manual Fallback Views](results/profile_manual_failure_views.png)
+![Profile Manual Fallback Views](profile_manual_failure_views.png)
 
 * **Automatic detection failure:** Running `inference.py` on `profile.jpg` failed during preprocessing with `Failed to process profile.png: No face detected in the image, applying fallback processing`. FaceLift's fallback branch then saved a 4-channel RGBA image instead of a 3-channel RGB image on a white background, crashing the VAE with `RuntimeError: expected input[6, 4, 512, 512] to have 3 channels, but got 4 channels instead`.
 * **Manual crop test:** Notice also that `inference.py` defines `--auto_crop` with `action="store_true", default=True`, so auto-cropping cannot be disabled via CLI. Forcing `auto_crop=False` in Python on a manually square-cropped 512x512 RGB profile allowed the pipeline to finish, but produced a distorted head with a second hallucinated face on the opposite side. This happens because FaceLift's multi-view diffusion model assumes the input image is always a 0-degree frontal face, so a 90-degree profile violates its expected input pose.

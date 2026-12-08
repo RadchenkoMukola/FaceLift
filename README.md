@@ -1,151 +1,46 @@
-# FaceLift: Learning Generalizable Single Image 3D Face Reconstruction from Synthetic Heads
+# 3D Face Reconstruction from a Single 2D Image (FaceLift)
 
-### 🌺 ICCV 2025 🌺
+## 1. Selected Method and Rationale
+This project uses **FaceLift** (original repository: https://github.com/weijielyu/FaceLift). I chose FaceLift because it generates a full 360-degree 3D Gaussian head representation from a single portrait, including hair, ears, and the back of the head, and downloads its pretrained weights directly from HuggingFace without requiring external FLAME license registration.
 
-[Weijie Lyu](https://weijielyu.github.io/), [Yi Zhou](https://zhouyisjtu.github.io/), [Ming-Hsuan Yang](https://faculty.ucmerced.edu/mhyang/), [Zhixin Shu](https://zhixinshu.github.io/)  
-University of California, Merced - Adobe Research
+## 2. Environment, Dependencies, and Code Changes
+* **Environment:** Google Colab (Cloud), Tesla T4 GPU (15 GB VRAM).
+* **Software Versions:** Python 3.10.22 (via `micromamba`), PyTorch 2.4.0+cu124, CUDA Toolkit 12.4, Diffusers 0.30.3, Transformers 4.44.2, xFormers 0.0.27.post2, `diff-gaussian-rasterization`, `facenet-pytorch`, `rembg`, `onnxruntime`, `rich`.
+* **External Assets:** Pretrained weights (`wlyu/OpenFaceLift`, `imagenet-vgg-verydeep-19.mat`, and `u2net.onnx`) download automatically on the first run of `inference.py` and are excluded from this repository via `.gitignore`.
+* **Changes to Original Code:**
+  1. In `gslrm/model/utils_transformer.py` (lines 174, 181, and 189), replaced `op=(xops.fmha.flash.FwOp, xops.fmha.flash.BwOp)` with `op=None`. This allows xFormers to use its `cutlassF` kernel on Turing GPUs (Tesla T4, compute capability 7.5) instead of requiring Ampere (>8.0).
+  2. Added `#include <cstdint>` to `cuda_rasterizer/rasterizer_impl.h` and compiled `diff-gaussian-rasterization` with `g++-12` and `TORCH_CUDA_ARCH_LIST="7.5"` for Ubuntu 24.04 compatibility.
 
-[![Website](https://img.shields.io/badge/Website-FaceLift?logo=googlechrome&logoColor=hsl(204%2C%2086%25%2C%2053%25)&label=FaceLift&labelColor=%23f5f5dc&color=hsl(204%2C%2086%25%2C%2053%25))](https://weijielyu.github.io/FaceLift)
-[![Paper](https://img.shields.io/badge/Paper-arXiv?logo=arxiv&logoColor=%23B31B1B&label=arXiv&labelColor=%23f5f5dc&color=%23B31B1B)](https://arxiv.org/abs/2412.17812)
-[![Video](https://img.shields.io/badge/Video-YouTube?logo=youtube&logoColor=%23FF0000&label=YouTube&labelColor=%23f5f5dc&color=%23FF0000)](https://youtu.be/H-EZKmuYvRM)
-[![Demo](https://img.shields.io/badge/Demo-HuggingFace?logo=huggingface&logoColor=%23FFD21E&label=HuggingFace&labelColor=%23f5f5dc&color=%23FFD21E)](https://huggingface.co/spaces/wlyu/FaceLift)
+## 3. Input Preparation and Commands
+Two photographs (`frontal.jpg` and `profile.jpg`) were captured in the same session against a neutral background at the same camera distance, slightly below eye level, with a neutral expression and closed mouth. Original photos were kept untouched for ORTUS submission. Before running inference, EXIF orientation tags were applied cleanly (`ImageOps.exif_transpose`) into PNG copies in `prepared_inputs/`.
 
-🔥**News**🔥 Check out our new work [FaceCam](https://github.com/weijielyu/FaceCam) for portrait video camera control!
+Execution commands (using the Python 3.10 environment):
 
-<div align='center'>
-<img alt="image" src='media/teaser.png'>
-</div>
+~~~bash
+# Frontal image (automatic MTCNN cropping + 3D reconstruction)
+python inference.py --input_dir inputs_frontal --output_dir outputs_frontal
 
-> *FaceLift* transforms a single facial image into a high-fidelity 3D Gaussian head representation, and it generalizes remarkably well to real-world human images.
+# Profile image (default run triggers MTCNN fallback error)
+python inference.py --input_dir inputs_profile_auto --output_dir outputs_profile_auto
+~~~
 
-## 🔧 Prerequisites
+Outputs are saved per input folder as `input.png`, `multiview.png`, `output.png`, `turntable.mp4`, and `gaussians.ply`.
 
-### Model Checkpoints
+## 4. Results and Analysis
 
-Model checkpoints will be automatically downloaded from [HuggingFace](https://huggingface.co/wlyu/OpenFaceLift) on first run.
+### Frontal Reconstruction
+![Frontal Turnaround Views](results/frontal_turntable_views.png)
+![Frontal Multi-view Grid](results/frontal_multiview_render.png)
 
-Alternatively, you can manually place the checkpoints in the `checkpoints/` directory:
-- `checkpoints/mvdiffusion/pipeckpts/` - Multi-view diffusion model checkpoints
-- `checkpoints/gslrm/ckpt_0000000000021125.pt` - GS-LRM model checkpoints
+* **Preserved features:** From the frontal input, the model preserved overall facial proportions, eye and eyebrow spacing, nose width, mustache, beard texture, and hair volume across the front and three-quarter views.
+* **Observed defects and causes:** Because `frontal.jpg` was captured slightly from below eye level, the predicted jawline and beard tilt slightly upward in the side profile. Fine edges around the beard and neck appear slightly soft due to the 512x512 input size and background removal (`rembg`).
+* **Predicted (unobserved) regions:** The back of the head, the ears, the side silhouette of the nose and chin, and the depth of the beard were not visible in `frontal.jpg` and were completely predicted by the diffusion model.
 
-### Environment Setup
+### Profile Input Failure and Investigation
+![Profile Manual Fallback Views](results/profile_manual_failure_views.png)
 
-```bash
-bash setup_env.sh
-```
+* **Automatic detection failure:** Running `inference.py` on `profile.jpg` failed during preprocessing with `Failed to process profile.png: No face detected in the image, applying fallback processing`. FaceLift's fallback branch then saved a 4-channel RGBA image instead of a 3-channel RGB image on a white background, crashing the VAE with `RuntimeError: expected input[6, 4, 512, 512] to have 3 channels, but got 4 channels instead`.
+* **Manual crop test:** Notice also that `inference.py` defines `--auto_crop` with `action="store_true", default=True`, so auto-cropping cannot be disabled via CLI. Forcing `auto_crop=False` in Python on a manually square-cropped 512x512 RGB profile allowed the pipeline to finish, but produced a distorted head with a second hallucinated face on the opposite side. This happens because FaceLift's multi-view diffusion model assumes the input image is always a 0-degree frontal face, so a 90-degree profile violates its expected input pose.
 
-## 🚀 Inference
-
-### Command Line Interface
-
-Process images from a directory:
-
-```bash
-python inference.py --input_dir examples/ --output_dir outputs/
-```
-
-**Available Arguments:**
-| Argument | Short | Default | Description |
-|----------|-------|---------|-------------|
-| `--input_dir` | `-i` | `examples/` | Input directory containing images |
-| `--output_dir` | `-o` | `outputs/` | Output directory for results |
-| `--auto_crop` | - | `True` | Automatically crop faces |
-| `--seed` | - | `4` | Random seed for reproducible results |
-| `--guidance_scale_2D` | - | `3.0` | Guidance scale for multi-view generation |
-| `--step_2D` | - | `50` | Number of diffusion steps |
-
-### Web Interface
-
-Launch the interactive Gradio web interface:
-
-```bash
-python gradio_app.py
-```
-
-Open your browser and navigate to `http://localhost:7860` to use the web interface. If running on a server, use the provided public link.
-
-## 🎓 Training
-
-### Data Structure
-
-Training data are currently not available. To train with your own data, follow the structure in `FaceLift/data_sample/`:
-
-**Multi-view Diffusion Data:**
-```
-data_sample/
-├── mvdiffusion/
-│   ├── data_mvdiff_train.txt          # Training data list
-│   ├── data_mvdiff_val.txt            # Validation data list
-│   └── sample_000/
-│       ├── cam_000.png                # Front view (RGBA, 512×512)
-│       ├── cam_001.png                # Front-right view
-│       ├── cam_002.png                # Right view
-│       ├── cam_003.png                # Back view
-│       ├── cam_004.png                # Left view
-│       └── cam_005.png                # Front-left view
-```
-
-**GS-LRM Data:**
-```
-data_sample/
-├── gslrm/
-│   ├── data_gslrm_train.txt           # Training data list
-│   ├── data_gslrm_val.txt             # Validation data list
-│   └── sample_000/
-│       ├── images/
-│       │   ├── cam_000.png            # Multi-view images (RGBA, 512×512)
-│       │   ├── cam_001.png
-│       │   ├── ...
-│       │   └── cam_031.png            # 32 views total
-│       └── opencv_cameras.json        # Camera parameters
-```
-
-### Multi-view Diffusion Training
-
-```bash
-accelerate launch --config_file mvdiffusion/node_config/8gpu.yaml \
-    train_diffusion.py --config configs/mvdiffusion.yaml
-```
-
-### Gaussian Reconstructor Training
-
-Our Gaussian Reconstructor is based on GS-LRM and uses pre-trained weights from Objaverse data.
-
-- Stage I: 256 resolution on Objaverse - `gslrm_pretrain_256.yaml`
-- Stage II: 512 resolution on Objaverse - `gslrm_pretrain_512.yaml`
-- Stage III: 512 resolution on synthetic heads data - `gslrm.yaml`
-
-```bash
-torchrun --nproc_per_node 8 --nnodes 1 \
-    --rdzv_id ${JOB_UUID} --rdzv_backend c10d --rdzv_endpoint localhost:29500 \
-    train_gslrm.py --config configs/gslrm.yaml
-```
-
-## 📝 Citation
-
-If you find our work useful for your research, please consider citing our paper:
-
-```bibtex
-@InProceedings{FaceLift,
-    author    = {Lyu, Weijie and Zhou, Yi and Yang, Ming-Hsuan and Shu, Zhixin},
-    title     = {FaceLift: Learning Generalizable Single Image 3D Face Reconstruction from Synthetic Heads},
-    booktitle = {Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV)},
-    month     = {October},
-    year      = {2025},
-    pages     = {12691-12701}
-}
-```
-
-## 📄 License
-
-Copyright 2025 Adobe Inc.
-
-Codes are licensed under [Apache-2.0 License](http://www.apache.org/licenses/LICENSE-2.0).
-
-Model weights are licensed from Adobe Inc. under the [Adobe Research License](Adobe%20Research%20License%20v1.2.txt).
-
-## 🙏 Acknowledgements
-
-This work is built upon [Era3D](https://penghtyx.github.io/Era3D/) and [GS-LRM](https://sai-bi.github.io/project/gs-lrm/). We thank the authors for their excellent work.
-
-The code has been reimplemented and the weights retrained. Results may differ slightly from those reported in the paper.
+### Plausibility vs. Geometric Accuracy
+Although the frontal turnaround renders look realistic, smooth multi-view rendering does not prove true physical dimensions. A single 2D image lacks metric depth scale, and comparing the frontal model's predicted side view against the actual `profile.jpg` shows differences in nose angle and beard profile. A concrete way to check true geometric accuracy would be to capture a calibrated stereo pair (or a 3D LiDAR/depth scan) from the side and compare measured physical distances, such as nose-to-ear or chin-to-forehead height, against the scaled 3D output.
